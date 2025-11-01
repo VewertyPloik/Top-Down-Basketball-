@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Top-down Basketball</title>
+<style>
+html,body{height:100%;margin:0;background:#071017;display:flex;align-items:center;justify-content:center;flex-direction:column;font-family:sans-serif;color:white}
+canvas{background:linear-gradient(#07161b,#041017);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,0.7)}
+#scoreboard{margin-top:12px;text-align:center;line-height:1.4;font-size:14px;}
+#pencilBtn{position:absolute;top:10px;right:10px;width:40px;height:40px;border:2px solid red;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer;background:#111;}
+#settingsPanel{position:absolute;top:60px;right:10px;width:200px;padding:10px;background:#222;border-radius:12px;display:none;flex-direction:column;gap:8px;}
+input[type=color], input[type=number]{width:100%;padding:4px;border-radius:6px;border:none;}
+button{padding:6px;background:#49a6ff;color:#fff;border:none;border-radius:6px;cursor:pointer;}
+</style>
+</head>
+<body>
+<canvas id="game" width="420" height="740"></canvas>
+
+<div id="scoreboard">
+  <div>Total Time Ever: <span id="totalTimeEver">0s</span></div>
+  <div>Time This Session: <span id="timeSession">0s</span></div>
+  <div>Total Points Ever: <span id="totalPointsEver">0</span></div>
+  <div>Points This Session: <span id="pointsSession">0</span></div>
+</div>
+
+<div id="pencilBtn">✏️</div>
+<div id="settingsPanel">
+  <label>Jersey Color: <input type="color" id="jerseyColor"></label>
+  <label>Skin Color: <input type="color" id="skinColor"></label>
+  <label>Jersey Number: <input type="number" id="jerseyNumber" min="0" max="99"></label>
+  <button id="saveSettings">Save</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+/* Player customization */
+let player = { x: W/2, y: H - 200, torsoW:36, torsoH:60, headR:12, colorBody:'#1f6fb4', colorSkin:'#ffdca0', number:'67' };
+const savedCustom = JSON.parse(localStorage.getItem('playerCustom'));
+if(savedCustom){ player.colorBody=savedCustom.colorBody||player.colorBody; player.colorSkin=savedCustom.colorSkin||player.colorSkin; player.number=savedCustom.number||player.number; }
+
+/* Ball */
+const ball = { x: player.x, y: player.y-46, r:12, attached:true, vx:0, vy:0, spin:0, made:false };
+
+/* Hoop */
+const hoop = { x: W/2, y:130, rimWidth:84, rimThickness:8 };
+
+/* Shot bar */
+const bar = { w:200, h:18, y:H-110, handleW:12, pos:0, speed:6.5, dir:1 };
+const green = { w:40 };
+
+/* Physics */
+const gravity=0.45, basePower=14, extraPower=8, maxHorSpeed=8;
+let gameState='ready';
+
+/* Score/Time */
+let sessionPoints=0, sessionTime=0, lastTime=Date.now();
+let totalPoints = parseInt(localStorage.getItem('totalPoints')||'0');
+let totalTime = parseInt(localStorage.getItem('totalTime')||'0');
+
+/* Shot offset for arms */
+let dx = 0;
+
+/* Initialize bar */
+function initBar(){ const bx=(W-bar.w)/2; bar.pos=bx+bar.handleW/2; bar.max=bx+bar.w-bar.handleW/2; bar.min=bx+bar.handleW/2; }
+initBar();
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+
+/* Draw functions */
+function drawCourt(){ ctx.fillStyle='#07161b'; ctx.fillRect(0,0,W,H); ctx.strokeStyle='rgba(255,255,255,0.02)'; ctx.lineWidth=1; ctx.beginPath(); for(let i=60;i<H;i+=60){ ctx.moveTo(20,i); ctx.lineTo(W-20,i);} ctx.stroke(); }
+
+function drawHoop(){ 
+  ctx.fillStyle='#d32f2f'; 
+  ctx.fillRect(hoop.x-hoop.rimWidth/2,hoop.y,hoop.rimWidth,hoop.rimThickness); 
+  ctx.strokeStyle='rgba(255,255,255,0.6)'; 
+  ctx.lineWidth=1; 
+  for(let i=-3;i<=3;i++){ctx.beginPath(); const sx=hoop.x+i*(hoop.rimWidth/10); ctx.moveTo(sx,hoop.y+hoop.rimThickness); ctx.quadraticCurveTo(sx+6,hoop.y+40,sx,hoop.y+74); ctx.stroke();}
+}
+
+function roundRectFill(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); ctx.fill(); }
+function roundRectPlate(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); ctx.fill(); }
+
+function drawShotBar(){ const bx=(W-bar.w)/2; ctx.fillStyle='rgba(0,0,0,0.45)'; roundRectPlate(bx-8,bar.y-8,bar.w+16,bar.h+16,10); ctx.fillStyle='#222'; roundRectPlate(bx,bar.y,bar.w,bar.h,8);
+const gzX=bx+(bar.w-green.w)/2; ctx.fillStyle='#18d018'; roundRectPlate(gzX,bar.y,green.w,bar.h,8);
+bar.pos=clamp(bar.pos,bx+bar.handleW/2,bx+bar.w-bar.handleW/2); ctx.fillStyle='#49a6ff'; roundRectPlate(bar.pos-bar.handleW/2,bar.y-2,bar.handleW,bar.h+4,6); }
+
+function drawBall(x,y,r,spin){ ctx.beginPath(); ctx.fillStyle='#d9642b'; ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#9d3f20'; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.stroke();
+ctx.save(); ctx.translate(x,y); ctx.rotate(spin); ctx.strokeStyle='#6b2f1b'; ctx.lineWidth=1.3;
+ctx.beginPath(); ctx.moveTo(-r*0.6,-r*0.9); ctx.quadraticCurveTo(0,0,-r*0.6,r*0.9); ctx.stroke();
+ctx.beginPath(); ctx.moveTo(r*0.6,-r*0.9); ctx.quadraticCurveTo(0,0,r*0.6,r*0.9); ctx.stroke();
+ctx.beginPath(); ctx.moveTo(-r*0.95,-r*0.15); ctx.quadraticCurveTo(0,-r*0.5,r*0.95,-r*0.15); ctx.stroke();
+ctx.beginPath(); ctx.moveTo(-r*0.95,r*0.15); ctx.quadraticCurveTo(0,r*0.5,r*0.95,r*0.15); ctx.stroke();
+ctx.restore(); }
+
+/* Draw player */
+function drawPlayer(attached, dx){
+  ctx.fillStyle='#173f63';
+  ctx.beginPath();
+  ctx.moveTo(player.x-10, player.y+10);
+  ctx.lineTo(player.x-10, player.y+40);
+  ctx.lineTo(player.x-2, player.y+40);
+  ctx.lineTo(player.x-2, player.y+10);
+  ctx.moveTo(player.x+10, player.y+10);
+  ctx.lineTo(player.x+10, player.y+40);
+  ctx.lineTo(player.x+2, player.y+40);
+  ctx.lineTo(player.x+2, player.y+10);
+  ctx.fill();
+
+  ctx.fillStyle=player.colorBody;
+  roundRectFill(player.x - player.torsoW/2, player.y - player.torsoH/2, player.torsoW, player.torsoH, 10);
+
+  ctx.fillStyle=player.colorSkin;
+  ctx.beginPath();
+  ctx.arc(player.x, player.y - player.torsoH/2 - player.headR + 4, player.headR, 0, Math.PI*2);
+  ctx.fill();
+
+  const torsoTopY = player.y - player.torsoH/2;
+  const leftShoulder = { x: player.x - player.torsoW/2 + 4, y: torsoTopY + 6 };
+  const rightShoulder = { x: player.x + player.torsoW/2 - 4, y: torsoTopY + 6 };
+  const shift = clamp(dx,-12,12);
+
+  ctx.fillStyle = player.colorSkin;
+  if(attached){
+    ctx.save(); ctx.translate(leftShoulder.x+shift,leftShoulder.y); ctx.rotate(-0.5); roundRectFill(-6,0,18,10,6); ctx.restore();
+    ctx.save(); ctx.translate(rightShoulder.x+shift,rightShoulder.y); ctx.rotate(0.5); roundRectFill(-12,0,18,10,6); ctx.restore();
+  } else {
+    ctx.save(); ctx.translate(leftShoulder.x+shift,leftShoulder.y); ctx.rotate(-1.0); roundRectFill(0,0,18,10,6); ctx.restore();
+    ctx.save(); ctx.translate(rightShoulder.x+shift,rightShoulder.y); ctx.rotate(-0.2); roundRectFill(-6,-2,22,10,6); ctx.restore();
+  }
+
+  ctx.fillStyle='rgba(255,255,255,0.06)';
+  roundRectFill(player.x - player.torsoW/2 + 6, player.y - 10, player.torsoW - 12, 8, 4);
+  ctx.fillStyle='#ffffff'; ctx.font='bold 14px sans-serif'; ctx.textAlign='center';
+  ctx.fillText(player.number,player.x,player.y);
+}
+
+/* Update */
+function update(){
+  const now = Date.now(); const dt=(now-lastTime)/1000; lastTime=now;
+  sessionTime+=dt; totalTime+=dt; localStorage.setItem('totalTime',Math.floor(totalTime));
+
+  if(gameState==='ready'){
+    bar.pos+=bar.speed*bar.dir;
+    if(bar.pos<=bar.min){bar.pos=bar.min; bar.dir=1;}
+    if(bar.pos>=bar.max){bar.pos=bar.max; bar.dir=-1;}
+    ball.x=player.x; ball.y=player.y-46; ball.spin=0; dx=0; ball.made=false;
+  }
+
+  if(gameState==='flying'){
+    ball.vy+=gravity; ball.x+=ball.vx; ball.y+=ball.vy; ball.spin+=0.25;
+
+    const rimTop=hoop.y, rimLeft=hoop.x-hoop.rimWidth/2+6, rimRight=hoop.x+hoop.rimWidth/2-6;
+    const rimEdgeBounce = 0.5;
+
+    if(ball.y > rimTop && ball.y < rimTop+8){
+      if(ball.x - ball.r < rimLeft){ ball.vx = Math.abs(ball.vx)*rimEdgeBounce; ball.vy=-Math.abs(ball.vy); }
+      if(ball.x + ball.r > rimRight){ ball.vx = -Math.abs(ball.vx)*rimEdgeBounce; ball.vy=-Math.abs(ball.vy); }
+    }
+
+    if(ball.y > rimTop && ball.y - ball.r < rimTop + 8 && ball.x > rimLeft && ball.x < rimRight){
+      if(!ball.made){ ball.made=true; sessionPoints++; totalPoints++; localStorage.setItem('totalPoints',totalPoints); }
+    }
+
+    if(ball.y-ball.r > H-20){ gameState='done'; setTimeout(resetBall,600); }
+    if(ball.x-ball.r<8){ ball.x=8+ball.r; ball.vx*=-0.3; }
+    if(ball.x+ball.r>W-8){ ball.x=W-8-ball.r; ball.vx*=-0.3; }
+  }
+}
+
+/* Shoot */
+function doShoot(){
+  if(gameState!=='ready') return;
+  const bx=(W-bar.w)/2; const gzX=bx+(bar.w-green.w)/2;
+  const inGreen=(bar.pos>=gzX && bar.pos<=gzX+green.w);
+  const center=bx+bar.w/2; const offsetNorm=(bar.pos-center)/(bar.w/2);
+  const hor=offsetNorm*maxHorSpeed;
+
+  if(inGreen){
+    const targetX=hoop.x; const travelFrames=36;
+    const vx=(targetX-ball.x)/travelFrames;
+    const vy=-(basePower+extraPower*0.6);
+    ball.attached=false; ball.vx=vx; ball.vy=vy; dx = vx*20;
+  } else {
+    const dist=Math.abs(bar.pos-center); const acc=1-clamp(dist/(bar.w/2),0,1);
+    const vy=-(basePower+acc*extraPower*0.9); const vx=hor;
+    ball.attached=false; ball.vx=vx; ball.vy=vy; dx = vx*20;
+  }
+  if(ball.vy>-12) ball.vy=-12;
+  gameState='flying';
+}
+
+/* Reset */
+function resetBall(){ ball.attached=true; ball.x=player.x; ball.y=player.y-46; ball.vx=0; ball.vy=0; ball.spin=0; dx=0; ball.made=false; setTimeout(()=>{gameState='ready';},120); }
+
+/* Render */
+function render(){
+  ctx.clearRect(0,0,W,H); drawCourt(); drawHoop(); drawPlayer(ball.attached,dx); drawBall(ball.x,ball.y,ball.r,ball.spin); drawShotBar();
+  document.getElementById('totalTimeEver').innerText=Math.floor(totalTime)+'s';
+  document.getElementById('timeSession').innerText=Math.floor(sessionTime)+'s';
+  document.getElementById('totalPointsEver').innerText=totalPoints;
+  document.getElementById('pointsSession').innerText=sessionPoints;
+}
+
+/* Input */
+canvas.addEventListener('click',()=>doShoot());
+canvas.addEventListener('touchstart',e=>{e.preventDefault();doShoot();},{passive:false});
+
+/* Loop */
+function loop(){ update(); render(); requestAnimationFrame(loop); }
+loop();
+
+/* Pencil & customization panel */
+const pencilBtn=document.getElementById('pencilBtn');
+const settingsPanel=document.getElementById('settingsPanel');
+const jerseyColorInput=document.getElementById('jerseyColor');
+const skinColorInput=document.getElementById('skinColor');
+const jerseyNumberInput=document.getElementById('jerseyNumber');
+const saveSettings=document.getElementById('saveSettings');
+
+pencilBtn.addEventListener('click',()=>{settingsPanel.style.display=(settingsPanel.style.display==='flex'?'none':'flex'); settingsPanel.style.flexDirection='column';});
+jerseyColorInput.value=player.colorBody; skinColorInput.value=player.colorSkin; jerseyNumberInput.value=player.number;
+
+saveSettings.addEventListener('click',()=>{
+  player.colorBody=jerseyColorInput.value;
+  player.colorSkin=skinColorInput.value;
+  let num=parseInt(jerseyNumberInput.value); if(isNaN(num)||num<0) num=0; if(num>99) num=99;
+  player.number=num.toString().padStart(2,'0');
+  localStorage.setItem('playerCustom',JSON.stringify({colorBody:player.colorBody,colorSkin:player.colorSkin,number:player.number}));
+  settingsPanel.style.display='none';
+});
+</script>
+</body>
+</html>
